@@ -23,7 +23,10 @@
 #'   `device = c("png", "pdf")` will create `myplot.png` and `myplot.pdf`).
 #' @param plot Plot to save, defaults to the last plot displayed.
 #' @param device Device to use. Can be a character vector of multiple devices,
-#'   e.g., `c("png", "pdf", "svg")`.
+#'   e.g., `c("png", "pdf", "svg")`, or a list of lists for more complex
+#'   specifications where each sub-list defines a format and its dimensions
+#'   (e.g., `list(list(filetype = "png", width = 10), list(filetype = "pdf"))`).
+#'   A global `units` parameter can also be set in the list.
 #' @param ... Other arguments passed on to [ggplot2::ggsave()].
 #'
 #' @return Invisibly returns a vector of the saved file paths.
@@ -85,14 +88,27 @@
 #'
 #' # Reset options
 #' options(ggsaveR.creator = NULL)
+#'
+#' # --- Example 6: Multiple dimensions and formats ---
+#' f_multi <- tempfile(pattern = "multi-dim-plot")
+#' figure_formats <- list(
+#'   list(filetype = "png", width = 18, height = 12),
+#'   list(filetype = "png", width = 9, height = 12),
+#'   list(filetype = "pdf", width = 18, height = 12),
+#'   list(filetype = "jpg", width = 18, height = 12),
+#'   units = "cm"
+#' )
+#' ggsave(f_multi, p, device = figure_formats)
+#' # This will create files like:
+#' # multi-dim-plot_18x12.png
+#' # multi-dim-plot_9x12.png
+#' # multi-dim-plot_18x12.pdf
+#' # multi-dim-plot_18x12.jpg
 #' }
 ggsave <- function(filename, plot = last_plot(), device = NULL, ...) {
 
   # --- Capture the plot argument expression ---
-  # We deparse the expression passed to the `plot` argument.
-  # This is the magic that captures the code.
   plot_arg_expr <- rlang::call_args(match.call())$plot
-  # deparse can return multiple lines, so we collapse them.
   plot_call_str <- paste(deparse(plot_arg_expr), collapse = "\n")
 
   # --- 1. Get options ---
@@ -101,17 +117,12 @@ ggsave <- function(filename, plot = last_plot(), device = NULL, ...) {
   creator <- getOption("ggsaveR.creator", NULL)
 
   # --- Prepare arguments for the underlying save calls ---
-  # Capture the ... args to modify them
   ggsave_args <- list(...)
-
-  # Inject creator/author if it's set in options AND not already specified by the user
-  # The 'author' argument is supported by pdf(), postscript(), and cairo_* devices.
   if (!is.null(creator) && !("author" %in% names(ggsave_args))) {
     ggsave_args$author <- creator
   }
 
-  # --- 2. Handle multiple devices ---
-  # If device is not specified, infer from filename extension
+  # --- 2. Handle multiple devices/dimensions ---
   if (is.null(device)) {
     device <- tolower(tools::file_ext(filename))
     if (device == "") {
@@ -119,50 +130,100 @@ ggsave <- function(filename, plot = last_plot(), device = NULL, ...) {
     }
   }
 
-  devices <- device
-
-  # Base filename without extension
   base_filename <- tools::file_path_sans_ext(filename)
+  saved_files <- c()
 
-  saved_files <- character(length(devices))
+  is_format_list <- is.list(device) && any(sapply(device, is.list))
 
-  for (i in seq_along(devices)) {
-    dev <- devices[i]
-
-    # Construct the full filename for this device
-    current_filename <- paste0(base_filename, ".", dev)
-
-    # --- 3. Handle file overwriting ---
-    if (file.exists(current_filename)) {
-      if (overwrite_action == "stop") {
-        stop("File '", current_filename, "' already exists.", call. = FALSE)
-      } else if (overwrite_action == "unique") {
-        current_filename <- unique_filename(current_filename)
+  if (is_format_list) {
+    # --- Advanced format handling (list of lists) ---
+    global_settings <- device[!sapply(device, is.list)]
+    for (setting_name in names(global_settings)) {
+      if (!(setting_name %in% names(ggsave_args))) {
+        ggsave_args[[setting_name]] <- global_settings[[setting_name]]
       }
-      # If "overwrite", do nothing and let ggsave handle it
     }
 
-    # --- 4. Handle data embedding for PNGs ---
-    is_png <- tolower(dev) %in% c("png")
+    format_specs <- device[sapply(device, is.list)]
 
-    if (is_png && embed_data) {
-      # Use our special PNG saving function
-      do.call(
-        save_png_with_data,
-        c(list(filename = current_filename, plot = plot,
-               plot_call_str = plot_call_str, creator = creator),
-          ggsave_args)
-      )
-    } else {
-      # Use the original ggsave for all other cases
-      do.call(
-        ggplot2::ggsave,
-        c(list(filename = current_filename, plot = plot, device = dev),
-          ggsave_args)
-      )
+    for (spec in format_specs) {
+      dev <- spec$filetype
+      if (is.null(dev)) {
+        warning("A format specification is missing a 'filetype'. Skipping.")
+        next
+      }
+
+      current_ggsave_args <- ggsave_args
+      if (!is.null(spec$width)) current_ggsave_args$width <- as.numeric(spec$width)
+      if (!is.null(spec$height)) current_ggsave_args$height <- as.numeric(spec$height)
+      if (!is.null(spec$units)) current_ggsave_args$units <- spec$units
+
+      dim_suffix <- ""
+      if (!is.null(current_ggsave_args$width) && !is.null(current_ggsave_args$height)) {
+        dim_suffix <- paste0("_", current_ggsave_args$width, "x", current_ggsave_args$height)
+      }
+
+      current_filename <- paste0(base_filename, dim_suffix, ".", dev)
+
+      if (file.exists(current_filename)) {
+        if (overwrite_action == "stop") {
+          stop("File '", current_filename, "' already exists.", call. = FALSE)
+        } else if (overwrite_action == "unique") {
+          current_filename <- unique_filename(current_filename)
+        }
+      }
+
+      is_png <- tolower(dev) %in% c("png")
+      if (is_png && embed_data) {
+        do.call(
+          save_png_with_data,
+          c(list(filename = current_filename, plot = plot,
+                 plot_call_str = plot_call_str, creator = creator),
+            current_ggsave_args)
+        )
+      } else {
+        do.call(
+          ggplot2::ggsave,
+          c(list(filename = current_filename, plot = plot, device = dev),
+            current_ggsave_args)
+        )
+      }
+      saved_files <- c(saved_files, current_filename)
     }
+  } else {
+    # --- Simple format handling (character vector) ---
+    devices <- device
+    saved_files <- character(length(devices))
 
-    saved_files[i] <- current_filename
+    for (i in seq_along(devices)) {
+      dev <- devices[i]
+      current_filename <- paste0(base_filename, ".", dev)
+
+      if (file.exists(current_filename)) {
+        if (overwrite_action == "stop") {
+          stop("File '", current_filename, "' already exists.", call. = FALSE)
+        } else if (overwrite_action == "unique") {
+          current_filename <- unique_filename(current_filename)
+        }
+      }
+
+      is_png <- tolower(dev) %in% c("png")
+      if (is_png && embed_data) {
+        do.call(
+          save_png_with_data,
+          c(list(filename = current_filename, plot = plot,
+                 plot_call_str = plot_call_str, creator = creator),
+            ggsave_args)
+        )
+      } else {
+        do.call(
+          ggplot2::ggsave,
+          c(list(filename = current_filename, plot = plot, device = dev),
+            ggsave_args)
+        )
+      }
+      saved_files[i] <- current_filename
+    }
   }
 
   invisible(saved_files)
