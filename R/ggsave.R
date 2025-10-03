@@ -22,8 +22,12 @@
 #'   if the `device` argument is a vector (e.g., `filename = "myplot"` with
 #'   `device = c("png", "pdf")` will create `myplot.png` and `myplot.pdf`).
 #' @param plot Plot to save, defaults to the last plot displayed.
-#' @param device Device to use. Can be a character vector of multiple devices,
-#'   e.g., `c("png", "pdf", "svg")`.
+#' @param device Device to use. Can be a character vector of multiple devices
+#'   (e.g., `c("png", "pdf", "svg")`), or a list of format specifications where
+#'   each element is a list containing `filetype` and optionally `width`, 
+#'   `height`, and other parameters for [ggplot2::ggsave()].
+#' @param units Units for width and height when using format specifications.
+#'   Defaults to "mm". Only used when device is a list of format specifications.
 #' @param ... Other arguments passed on to [ggplot2::ggsave()].
 #'
 #' @return Invisibly returns a vector of the saved file paths.
@@ -85,8 +89,24 @@
 #'
 #' # Reset options
 #' options(ggsaveR.creator = NULL)
+#'
+#' # --- Example 6: Save with multiple dimensions ---
+#' # Define format specifications with different dimensions
+#' formats <- list(
+#'   list(filetype = "png", width = 180, height = 120),
+#'   list(filetype = "png", width = 90, height = 120),
+#'   list(filetype = "pdf", width = 180, height = 120),
+#'   list(filetype = "pdf", width = 90, height = 120),
+#'   list(filetype = "jpg", width = 180, height = 120),
+#'   list(filetype = "jpg", width = 90, height = 120)
+#' )
+#' 
+#' f_multi <- tempfile(pattern = "plot_multi")
+#' ggsave(f_multi, p, device = formats, units = "mm")
+#' # Creates multiple files with dimensions in filenames:
+#' # plot_multi_180x120mm.png, plot_multi_90x120mm.png, etc.
 #' }
-ggsave <- function(filename, plot = last_plot(), device = NULL, ...) {
+ggsave <- function(filename, plot = last_plot(), device = NULL, units = "mm", ...) {
 
   # --- Capture the plot argument expression ---
   # We deparse the expression passed to the `plot` argument.
@@ -110,7 +130,7 @@ ggsave <- function(filename, plot = last_plot(), device = NULL, ...) {
     ggsave_args$author <- creator
   }
 
-  # --- 2. Handle multiple devices ---
+  # --- 2. Handle multiple devices and format specifications ---
   # If device is not specified, infer from filename extension
   if (is.null(device)) {
     device <- tolower(tools::file_ext(filename))
@@ -119,18 +139,52 @@ ggsave <- function(filename, plot = last_plot(), device = NULL, ...) {
     }
   }
 
-  devices <- device
-
+  # Parse format specifications
+  format_specs <- parse_format_specs(device, default_units = units, ...)
+  
   # Base filename without extension
   base_filename <- tools::file_path_sans_ext(filename)
 
-  saved_files <- character(length(devices))
+  # Count occurrences of each unique format specification for indexing
+  format_counts <- list()
+  
+  saved_files <- character(length(format_specs))
 
-  for (i in seq_along(devices)) {
-    dev <- devices[i]
-
-    # Construct the full filename for this device
-    current_filename <- paste0(base_filename, ".", dev)
+  for (i in seq_along(format_specs)) {
+    spec <- format_specs[[i]]
+    
+    # Create a unique key for this format specification
+    # Include filetype and dimensions to track duplicates
+    format_key <- paste0(
+      spec$filetype,
+      if (!is.null(spec$width)) paste0("_", spec$width) else "",
+      if (!is.null(spec$height)) paste0("x", spec$height) else "",
+      if (!is.null(spec$units)) spec$units else ""
+    )
+    
+    # Track format occurrences for unique naming
+    if (is.null(format_counts[[format_key]])) {
+      format_counts[[format_key]] <- 0
+    }
+    format_counts[[format_key]] <- format_counts[[format_key]] + 1
+    
+    # Check if we have multiple specs with this same format key
+    same_format_count <- sum(sapply(format_specs, function(s) {
+      key <- paste0(
+        s$filetype,
+        if (!is.null(s$width)) paste0("_", s$width) else "",
+        if (!is.null(s$height)) paste0("x", s$height) else "",
+        if (!is.null(s$units)) s$units else ""
+      )
+      key == format_key
+    }))
+    
+    # Generate filename based on the specification
+    current_filename <- generate_format_filename(
+      base_filename, 
+      spec, 
+      index = if (same_format_count > 1) format_counts[[format_key]] else NULL
+    )
 
     # --- 3. Handle file overwriting ---
     if (file.exists(current_filename)) {
@@ -143,7 +197,19 @@ ggsave <- function(filename, plot = last_plot(), device = NULL, ...) {
     }
 
     # --- 4. Handle data embedding for PNGs ---
-    is_png <- tolower(dev) %in% c("png")
+    is_png <- tolower(spec$filetype) %in% c("png")
+
+    # Prepare arguments for this specific format
+    # Remove filetype from spec as it will be passed as device
+    save_args <- spec
+    save_args$filetype <- NULL
+    
+    # Merge with ggsave_args (spec takes precedence)
+    for (name in names(ggsave_args)) {
+      if (is.null(save_args[[name]])) {
+        save_args[[name]] <- ggsave_args[[name]]
+      }
+    }
 
     if (is_png && embed_data) {
       # Use our special PNG saving function
@@ -151,14 +217,24 @@ ggsave <- function(filename, plot = last_plot(), device = NULL, ...) {
         save_png_with_data,
         c(list(filename = current_filename, plot = plot,
                plot_call_str = plot_call_str, creator = creator),
-          ggsave_args)
+          save_args)
       )
     } else {
       # Use the original ggsave for all other cases
+      # Map common format names to proper device functions
+      device_name <- switch(tolower(spec$filetype),
+        "jpg" = "jpeg",
+        "jpeg" = "jpeg",
+        "tiff" = "tiff",
+        "tif" = "tiff",
+        "eps" = "eps",
+        spec$filetype
+      )
+      
       do.call(
         ggplot2::ggsave,
-        c(list(filename = current_filename, plot = plot, device = dev),
-          ggsave_args)
+        c(list(filename = current_filename, plot = plot, device = device_name),
+          save_args)
       )
     }
 

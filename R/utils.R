@@ -90,3 +90,105 @@ save_png_with_data <- function(filename, plot, plot_call_str = NULL, creator = N
 
   invisible(filename)
 }
+
+
+#' Parse and normalize format specifications
+#'
+#' This function takes a device specification (character vector or list) and
+#' returns a normalized list of format specifications.
+#'
+#' @param device Either a character vector of device names or a list of format
+#'   specifications.
+#' @param default_units Default units for width/height if not specified.
+#' @param ... Additional arguments to be used as defaults for all formats.
+#' @return A list of format specifications, each containing at least `filetype`.
+#' @noRd
+parse_format_specs <- function(device, default_units = "mm", ...) {
+  # Get default arguments from ...
+  default_args <- list(...)
+  
+  # If device is a character vector, convert to list format
+  if (is.character(device)) {
+    specs <- lapply(device, function(d) {
+      spec <- default_args
+      spec$filetype <- d
+      spec
+    })
+  } else if (is.list(device)) {
+    # Device is already a list of specifications
+    specs <- lapply(device, function(spec) {
+      # Ensure it has filetype
+      if (is.null(spec$filetype)) {
+        stop("Each format specification must have a 'filetype' field", call. = FALSE)
+      }
+      
+      # Merge with defaults (spec takes precedence)
+      for (name in names(default_args)) {
+        if (is.null(spec[[name]])) {
+          spec[[name]] <- default_args[[name]]
+        }
+      }
+      
+      # Convert width and height to numeric if they're strings
+      if (!is.null(spec$width) && is.character(spec$width)) {
+        spec$width <- as.numeric(spec$width)
+      }
+      if (!is.null(spec$height) && is.character(spec$height)) {
+        spec$height <- as.numeric(spec$height)
+      }
+      
+      # Add units if width/height are present but units are not
+      if (!is.null(spec$width) || !is.null(spec$height)) {
+        if (is.null(spec$units)) {
+          spec$units <- default_units
+        }
+      }
+      
+      spec
+    })
+  } else {
+    stop("device must be either a character vector or a list of format specifications", 
+         call. = FALSE)
+  }
+  
+  specs
+}
+
+
+#' Generate a unique filename for a format specification
+#'
+#' This function generates a unique filename based on the format specification,
+#' including dimensions if they differ from the default.
+#'
+#' @param base_filename The base filename without extension.
+#' @param spec A format specification list.
+#' @param index The index of this specification (used when dimensions are included).
+#' @return A filename string.
+#' @noRd
+generate_format_filename <- function(base_filename, spec, index = NULL) {
+  # Start with the base filename
+  filename <- base_filename
+  
+  # Add dimension suffix if width and height are specified
+  if (!is.null(spec$width) && !is.null(spec$height)) {
+    # Create a dimension identifier
+    dim_suffix <- paste0("_", spec$width, "x", spec$height)
+    if (!is.null(spec$units)) {
+      dim_suffix <- paste0(dim_suffix, spec$units)
+    }
+    filename <- paste0(filename, dim_suffix)
+    
+    # If we have multiple files with same dimensions, add index
+    if (!is.null(index) && index > 1) {
+      filename <- paste0(filename, "_", index)
+    }
+  } else if (!is.null(index) && index > 1) {
+    # If no dimensions but multiple of same format, add index
+    filename <- paste0(filename, "_", index)
+  }
+  
+  # Add the file extension
+  filename <- paste0(filename, ".", spec$filetype)
+  
+  filename
+}
