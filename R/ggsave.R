@@ -23,7 +23,12 @@
 #'   `device = c("png", "pdf")` will create `myplot.png` and `myplot.pdf`).
 #' @param plot Plot to save, defaults to the last plot displayed.
 #' @param device Device to use. Can be a character vector of multiple devices,
-#'   e.g., `c("png", "pdf", "svg")`.
+#'   e.g., `c("png", "pdf", "svg")`. It can also be a list of format
+#'   definitions, where each definition is itself a list containing a
+#'   `filetype` (used as the output extension) and any additional arguments to
+#'   pass to [ggplot2::ggsave()] for that format (such as `width`, `height`, or
+#'   `units`). A shared `units` value can be supplied by including
+#'   `units = "cm"` (or similar) alongside the format definitions in the list.
 #' @param ... Other arguments passed on to [ggplot2::ggsave()].
 #'
 #' @return Invisibly returns a vector of the saved file paths.
@@ -103,6 +108,7 @@ ggsave <- function(filename, plot = last_plot(), device = NULL, ...) {
   # --- Prepare arguments for the underlying save calls ---
   # Capture the ... args to modify them
   ggsave_args <- list(...)
+  ggsave_args$device <- NULL
 
   # Inject creator/author if it's set in options AND not already specified by the user
   # The 'author' argument is supported by pdf(), postscript(), and cairo_* devices.
@@ -119,18 +125,20 @@ ggsave <- function(filename, plot = last_plot(), device = NULL, ...) {
     }
   }
 
-  devices <- device
-
   # Base filename without extension
   base_filename <- tools::file_path_sans_ext(filename)
 
-  saved_files <- character(length(devices))
+  format_specs <- prepare_device_formats(device, ggsave_args)
 
-  for (i in seq_along(devices)) {
-    dev <- devices[i]
+  saved_files <- character(length(format_specs))
+
+  for (i in seq_along(format_specs)) {
+    spec <- format_specs[[i]]
+    dev <- spec$device
+    extension <- spec$extension
 
     # Construct the full filename for this device
-    current_filename <- paste0(base_filename, ".", dev)
+    current_filename <- paste0(base_filename, ".", extension)
 
     # --- 3. Handle file overwriting ---
     if (file.exists(current_filename)) {
@@ -143,7 +151,12 @@ ggsave <- function(filename, plot = last_plot(), device = NULL, ...) {
     }
 
     # --- 4. Handle data embedding for PNGs ---
-    is_png <- tolower(dev) %in% c("png")
+    is_png <- tolower(extension) %in% c("png")
+
+    call_args <- ggsave_args
+    if (length(spec$args) > 0) {
+      call_args[names(spec$args)] <- spec$args
+    }
 
     if (is_png && embed_data) {
       # Use our special PNG saving function
@@ -151,14 +164,14 @@ ggsave <- function(filename, plot = last_plot(), device = NULL, ...) {
         save_png_with_data,
         c(list(filename = current_filename, plot = plot,
                plot_call_str = plot_call_str, creator = creator),
-          ggsave_args)
+          call_args)
       )
     } else {
       # Use the original ggsave for all other cases
       do.call(
         ggplot2::ggsave,
         c(list(filename = current_filename, plot = plot, device = dev),
-          ggsave_args)
+          call_args)
       )
     }
 

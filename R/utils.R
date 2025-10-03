@@ -90,3 +90,100 @@ save_png_with_data <- function(filename, plot, plot_call_str = NULL, creator = N
 
   invisible(filename)
 }
+
+
+prepare_device_formats <- function(device, ggsave_args) {
+  if (is.null(device)) {
+    stop("Device specification cannot be NULL after inference.", call. = FALSE)
+  }
+
+  if (is.list(device) && any(vapply(device, is.list, logical(1)))) {
+    format_entries <- device[vapply(device, is.list, logical(1))]
+    if (length(format_entries) == 0) {
+      stop("No format definitions found in device specification.", call. = FALSE)
+    }
+
+    default_units <- if (!is.null(device$units)) {
+      device$units
+    } else {
+      ggsave_args$units
+    }
+
+    lapply(format_entries, function(spec) {
+      if (!is.list(spec)) {
+        stop("Each format definition must be a list.", call. = FALSE)
+      }
+
+      # Determine the base filetype/extension for the output
+      filetype <- spec$filetype
+      if (is.null(filetype)) {
+        filetype <- spec$extension
+      }
+      if (is.null(filetype)) {
+        filetype <- spec$device
+      }
+      if (is.null(filetype)) {
+        stop("Each format definition must include a 'filetype' (or 'device'/'extension').", call. = FALSE)
+      }
+
+      resolved <- resolve_device_and_extension(filetype)
+
+      if (!is.null(spec$device)) {
+        resolved$device <- spec$device
+      }
+      if (!is.null(spec$extension)) {
+        resolved$extension <- spec$extension
+      }
+
+      args <- spec
+      args$filetype <- NULL
+      args$device <- NULL
+      args$extension <- NULL
+
+      if (!is.null(default_units) && is.null(args$units)) {
+        args$units <- default_units
+      }
+
+      if (!is.null(args$width)) {
+        args$width <- convert_to_numeric_if_possible(args$width)
+      }
+      if (!is.null(args$height)) {
+        args$height <- convert_to_numeric_if_possible(args$height)
+      }
+
+      list(device = resolved$device, extension = resolved$extension, args = args)
+    })
+  } else {
+    # Simple character vector of devices
+    devices <- as.vector(device)
+    lapply(devices, function(dev) {
+      resolved <- resolve_device_and_extension(dev)
+      list(device = resolved$device, extension = resolved$extension, args = list())
+    })
+  }
+}
+
+
+resolve_device_and_extension <- function(filetype) {
+  ft <- tolower(filetype)
+
+  switch(ft,
+    jpg = list(device = "jpeg", extension = "jpg"),
+    jpeg = list(device = "jpeg", extension = "jpeg"),
+    tif = list(device = "tiff", extension = "tif"),
+    tiff = list(device = "tiff", extension = "tiff"),
+    eps = list(device = "eps", extension = "eps"),
+    list(device = ft, extension = ft)
+  )
+}
+
+
+convert_to_numeric_if_possible <- function(x) {
+  if (is.character(x) && length(x) == 1) {
+    suppressWarnings(num <- as.numeric(x))
+    if (!is.na(num)) {
+      return(num)
+    }
+  }
+  x
+}
